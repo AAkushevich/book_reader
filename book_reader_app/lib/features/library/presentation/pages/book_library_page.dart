@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:book_reader_app/features/reader/presentation/pages/webview_poc_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:book_reader_app/core/exceptions.dart';
@@ -123,10 +124,9 @@ class BookLibraryPage extends ConsumerWidget {
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => ReaderScreen(
+        builder: (_) => WebViewPocScreen(
           filePath: book.filePath,
           bookTitle: book.title,
-          bookAuthor: book.author,
         ),
       ),
     );
