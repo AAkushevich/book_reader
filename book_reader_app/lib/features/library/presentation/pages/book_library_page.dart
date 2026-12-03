@@ -1,20 +1,27 @@
 import 'dart:io';
-import 'package:book_reader_app/features/reader/presentation/pages/webview_poc_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:book_reader_app/core/exceptions.dart';
 import 'package:book_reader_app/features/library/domain/entities/book_entry.dart';
 import 'package:book_reader_app/features/library/presentation/providers/book_library_provider.dart';
-import 'package:book_reader_app/features/reader/presentation/pages/reader_screen.dart';
+import 'package:book_reader_app/features/reader/presentation/pages/webview_poc_screen.dart';
 import 'package:book_reader_app/core/utils/time_ago.dart';
 
-class BookLibraryPage extends ConsumerWidget {
+class BookLibraryPage extends ConsumerStatefulWidget {
   const BookLibraryPage({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final asyncBooks = ref.watch(bookLibraryProvider);
+  ConsumerState<BookLibraryPage> createState() => _BookLibraryPageState();
+}
 
+class _BookLibraryPageState extends ConsumerState<BookLibraryPage> {
+  // Блокировка повторных тапов: пока экран читалки не закроется,
+  // повторные тапы по книгам игнорируются. Защита от "6 тапов = 6 экранов".
+  bool _opening = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final asyncBooks = ref.watch(bookLibraryProvider);
     return Scaffold(
       backgroundColor: const Color(0xFFF5F6FA),
       body: asyncBooks.when(
@@ -34,7 +41,7 @@ class BookLibraryPage extends ConsumerWidget {
           });
 
           final recent = sorted.firstWhere(
-            (b) => b.hasBeenRead,
+                (b) => b.hasBeenRead,
             orElse: () => BookEntry(
               id: '',
               title: '',
@@ -60,7 +67,7 @@ class BookLibraryPage extends ConsumerWidget {
                     book: recent,
                     minHeight: 160,
                     maxHeight: 260,
-                    onContinue: () => _open(context, ref, recent),
+                    onContinue: () => _open(recent),
                   ),
                 ),
               SliverToBoxAdapter(
@@ -80,7 +87,10 @@ class BookLibraryPage extends ConsumerWidget {
                       Row(
                         children: [
                           IconButton(
-                            icon: const Icon(Icons.search_outlined, color: Colors.black54),
+                            icon: const Icon(
+                              Icons.search_outlined,
+                              color: Colors.black54,
+                            ),
                             onPressed: () {},
                           ),
                           IconButton(
@@ -97,10 +107,10 @@ class BookLibraryPage extends ConsumerWidget {
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 sliver: SliverList(
                   delegate: SliverChildBuilderDelegate(
-                    (context, i) => _BookCard(
+                        (context, i) => _BookCard(
                       book: list[i],
-                      onTap: () => _open(context, ref, list[i]),
-                      onDelete: () => _delete(context, ref, list[i]),
+                      onTap: () => _open(list[i]),
+                      onDelete: () => _delete(list[i]),
                     ),
                     childCount: list.length,
                   ),
@@ -112,27 +122,49 @@ class BookLibraryPage extends ConsumerWidget {
         },
       ),
       floatingActionButton: FloatingActionButton(
-        onPressed: () => ref.read(bookLibraryProvider.notifier).pickAndAddBook(),
+        onPressed: () =>
+            ref.read(bookLibraryProvider.notifier).pickAndAddBook(),
         backgroundColor: const Color(0xFFFF4081),
         child: const Icon(Icons.add, size: 30),
       ),
     );
   }
 
-  void _open(BuildContext context, WidgetRef ref, BookEntry book) {
+  Future<void> _open(BookEntry book) async {
+    debugPrint('🟢 _open: "${book.title}", _opening=$_opening, '
+        'mounted=$mounted, t=${DateTime.now().millisecondsSinceEpoch}');
+
+    if (_opening) {
+      debugPrint('🟢 BLOCKED by _opening');
+      return;
+    }
+
+    setState(() => _opening = true);
+    debugPrint('🟢 _opening=true, about to Navigator.push');
+
     ref.read(bookLibraryProvider.notifier).markAsRead(book.filePath);
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => WebViewPocScreen(
-          filePath: book.filePath,
-          bookTitle: book.title,
+
+    try {
+      final navSw = Stopwatch()..start();
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => WebViewPocScreen(
+            filePath: book.filePath,
+            bookTitle: book.title,
+          ),
         ),
-      ),
-    );
+      );
+      debugPrint('🟢 push returned after ${navSw.elapsedMilliseconds} ms');
+    } finally {
+      debugPrint('🟢 _open finally, mounted=$mounted');
+      if (mounted) {
+        setState(() => _opening = false);
+      }
+    }
   }
 
-  void _delete(BuildContext context, WidgetRef ref, BookEntry book) {
+  void _delete(BookEntry book) {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -145,7 +177,9 @@ class BookLibraryPage extends ConsumerWidget {
           ),
           FilledButton(
             onPressed: () {
-              ref.read(bookLibraryProvider.notifier).removeBook(book.filePath);
+              ref
+                  .read(bookLibraryProvider.notifier)
+                  .removeBook(book.filePath);
               Navigator.pop(ctx);
             },
             child: const Text('Удалить'),
@@ -176,125 +210,134 @@ class _RecentHeader extends SliverPersistentHeaderDelegate {
   double get maxExtent => maxHeight;
 
   @override
-  Widget build(BuildContext context, double shrinkOffset, bool overlapsContent) {
+  Widget build(
+      BuildContext context, double shrinkOffset, bool overlapsContent) {
     final ratio = (shrinkOffset / (maxExtent - minExtent)).clamp(0.0, 1.0);
     final currentHeight = maxExtent - shrinkOffset;
     final expandProgress = 1.0 - ratio;
 
-    return SizedBox(
-      height: maxExtent,
-      width: double.infinity,
-      child: ClipRect(
-        child: SizedBox(
-          height: currentHeight,
-          child: Container(
-            decoration: const BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [Color(0xFFFF5E62), Color(0xFFFF9966)],
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onContinue,
+      child: SizedBox(
+        height: maxExtent,
+        width: double.infinity,
+        child: ClipRect(
+          child: SizedBox(
+            height: currentHeight,
+            child: Container(
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [Color(0xFFFF5E62), Color(0xFFFF9966)],
+                ),
               ),
-            ),
-            child: SafeArea(
-              bottom: false,
-              child: Stack(
-                children: [
-                  // ✅ Обложка: файл или заглушка
-                  Positioned(
-                    left: 16,
-                    top: 16,
-                    bottom: 16,
-                    width: 110,
-                    child: Opacity(
-                      opacity: expandProgress,
-                      child: Transform.scale(
-                        scale: 0.7 + 0.3 * expandProgress,
-                        alignment: Alignment.centerLeft,
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(8),
-                          child: _buildCoverImage(
-                            book.coverImagePath,
-                            width: 110,
-                            height: double.infinity,
-                            placeholderColor: Colors.white.withValues(alpha: 0.2),
-                            placeholderIcon: Icons.book,
-                            placeholderIconColor: Colors.white38,
+              child: SafeArea(
+                bottom: false,
+                child: Stack(
+                  children: [
+                    Positioned(
+                      left: 16,
+                      top: 16,
+                      bottom: 16,
+                      width: 110,
+                      child: Opacity(
+                        opacity: expandProgress,
+                        child: Transform.scale(
+                          scale: 0.7 + 0.3 * expandProgress,
+                          alignment: Alignment.centerLeft,
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(8),
+                            child: _buildCoverImage(
+                              book.coverImagePath,
+                              width: 110,
+                              height: double.infinity,
+                              placeholderColor: Colors.white.withOpacity(0.2),
+                              placeholderIcon: Icons.book,
+                              placeholderIconColor: Colors.white38,
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                  Positioned(
-                    left: 16 + 126 * expandProgress,
-                    right: 16,
-                    top: 16,
-                    bottom: 16,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Opacity(
-                          opacity: (expandProgress * 2 - 1).clamp(0.0, 1.0),
-                          child: Text(
-                            formatTimeAgo(book.lastReadAt).toUpperCase(),
-                            style: const TextStyle(
-                              color: Colors.white70,
-                              fontSize: 10,
-                              fontWeight: FontWeight.w600,
-                              letterSpacing: 1,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          book.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 16 + 6 * expandProgress,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        Opacity(
-                          opacity: (expandProgress * 2 - 1).clamp(0.0, 1.0),
-                          child: Text(
-                            book.author,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(color: Colors.white70, fontSize: 13),
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    '${book.progressPercent}%',
-                                    style: const TextStyle(color: Colors.white70, fontSize: 11),
-                                  ),
-                                  const SizedBox(height: 4),
-                                  ClipRRect(
-                                    borderRadius: BorderRadius.circular(2),
-                                    child: LinearProgressIndicator(
-                                      value: book.readingProgress,
-                                      backgroundColor: Colors.white24,
-                                      valueColor: const AlwaysStoppedAnimation<Color>(Colors.white),
-                                      minHeight: 3,
-                                    ),
-                                  ),
-                                ],
+                    Positioned(
+                      left: 16 + 126 * expandProgress,
+                      right: 16,
+                      top: 16,
+                      bottom: 16,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Opacity(
+                            opacity: (expandProgress * 2 - 1).clamp(0.0, 1.0),
+                            child: Text(
+                              formatTimeAgo(book.lastReadAt).toUpperCase(),
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: 1,
                               ),
                             ),
-                            const SizedBox(width: 16),
-                            GestureDetector(
-                              onTap: onContinue,
-                              child: const Text(
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            book.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 16 + 6 * expandProgress,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          Opacity(
+                            opacity: (expandProgress * 2 - 1).clamp(0.0, 1.0),
+                            child: Text(
+                              book.author,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      '${book.progressPercent}%',
+                                      style: const TextStyle(
+                                        color: Colors.white70,
+                                        fontSize: 11,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    ClipRRect(
+                                      borderRadius: BorderRadius.circular(2),
+                                      child: LinearProgressIndicator(
+                                        value: book.readingProgress,
+                                        backgroundColor: Colors.white24,
+                                        valueColor:
+                                        const AlwaysStoppedAnimation<Color>(
+                                            Colors.white),
+                                        minHeight: 3,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 16),
+                              const Text(
                                 'ПРОДОЛЖИТЬ >',
                                 style: TextStyle(
                                   color: Colors.white,
@@ -302,13 +345,13 @@ class _RecentHeader extends SliverPersistentHeaderDelegate {
                                   fontSize: 11,
                                 ),
                               ),
-                            ),
-                          ],
-                        ),
-                      ],
+                            ],
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -318,7 +361,8 @@ class _RecentHeader extends SliverPersistentHeaderDelegate {
   }
 
   @override
-  bool shouldRebuild(covariant SliverPersistentHeaderDelegate oldDelegate) => true;
+  bool shouldRebuild(covariant SliverPersistentHeaderDelegate oldDelegate) =>
+      true;
 }
 
 class _BookCard extends StatelessWidget {
@@ -354,7 +398,6 @@ class _BookCard extends StatelessWidget {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // ✅ Обложка: файл или заглушка
             ClipRRect(
               borderRadius: BorderRadius.circular(6),
               child: _buildCoverImage(
@@ -395,13 +438,17 @@ class _BookCard extends StatelessWidget {
                   const SizedBox(height: 8),
                   Text(
                     '${book.formattedSize} • .${book.extension.toUpperCase()}',
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(color: Colors.grey[500]),
+                    style: Theme.of(context)
+                        .textTheme
+                        .labelSmall
+                        ?.copyWith(color: Colors.grey[500]),
                   ),
                   if (book.hasBeenRead) ...[
                     const SizedBox(height: 4),
                     Text(
                       formatTimeAgo(book.lastReadAt),
-                      style: TextStyle(fontSize: 11, color: Colors.grey[500]),
+                      style:
+                      TextStyle(fontSize: 11, color: Colors.grey[500]),
                     ),
                   ],
                   if (book.readingProgress > 0) ...[
@@ -411,7 +458,9 @@ class _BookCard extends StatelessWidget {
                       child: LinearProgressIndicator(
                         value: book.readingProgress,
                         backgroundColor: Colors.grey[200],
-                        valueColor: AlwaysStoppedAnimation<Color>(Theme.of(context).primaryColor),
+                        valueColor: AlwaysStoppedAnimation<Color>(
+                          Theme.of(context).primaryColor,
+                        ),
                         minHeight: 2,
                       ),
                     ),
@@ -426,15 +475,15 @@ class _BookCard extends StatelessWidget {
   }
 }
 
-/// ✅ Общий виджет обложки: показывает файл или заглушку
+/// Общий виджет обложки: показывает файл или заглушку
 Widget _buildCoverImage(
-  String? coverImagePath, {
-  required double width,
-  required double height,
-  required Color? placeholderColor,
-  required IconData placeholderIcon,
-  required Color placeholderIconColor,
-}) {
+    String? coverImagePath, {
+      required double width,
+      required double height,
+      required Color? placeholderColor,
+      required IconData placeholderIcon,
+      required Color placeholderIconColor,
+    }) {
   if (coverImagePath != null) {
     final file = File(coverImagePath);
     return Image.file(
@@ -476,9 +525,17 @@ class _ErrorState extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.error_outline, size: 48, color: Theme.of(context).colorScheme.error),
+            Icon(
+              Icons.error_outline,
+              size: 48,
+              color: Theme.of(context).colorScheme.error,
+            ),
             const SizedBox(height: 16),
-            Text(msg, textAlign: TextAlign.center, style: Theme.of(context).textTheme.bodyLarge),
+            Text(
+              msg,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodyLarge,
+            ),
             const SizedBox(height: 24),
             FilledButton.icon(
               onPressed: onRetry,

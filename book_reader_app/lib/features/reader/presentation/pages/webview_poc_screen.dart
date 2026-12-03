@@ -1,10 +1,16 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:book_reader_app/core/theme/app_fonts.dart';
 import 'package:book_reader_app/features/reader/data/html/html_generator.dart';
 import 'package:book_reader_app/features/reader/data/parsers/book_text_extractor.dart';
+import 'package:book_reader_app/features/reader/domain/entities/reading_progress.dart';
+import 'package:book_reader_app/features/reader/domain/repositories/reader_repository.dart';
+import 'package:book_reader_app/features/reader/presentation/providers/reader_provider.dart';
 import 'package:book_reader_app/features/reader/presentation/widgets/chapter_web_view.dart';
 
-class WebViewPocScreen extends StatefulWidget {
+class WebViewPocScreen extends ConsumerStatefulWidget {
   final String filePath;
   final String bookTitle;
 
@@ -15,12 +21,17 @@ class WebViewPocScreen extends StatefulWidget {
   });
 
   @override
-  State<WebViewPocScreen> createState() => _WebViewPocScreenState();
+  ConsumerState<WebViewPocScreen> createState() => _WebViewPocScreenState();
 }
 
-class _WebViewPocScreenState extends State<WebViewPocScreen> {
+class _WebViewPocScreenState extends ConsumerState<WebViewPocScreen>
+    with WidgetsBindingObserver {
+  // ─── Состояние контента ───
   String? _html;
   String? _error;
+  bool _isLoading = true;
+
+  // ─── UI-состояние ───
   bool _showControls = false;
   int _selectedTab = 1;
   int _currentPage = 0;
@@ -29,14 +40,25 @@ class _WebViewPocScreenState extends State<WebViewPocScreen> {
   double _fontSize = 16;
   bool _showProgressAsPercent = false;
 
+  // ─── Позиция в тексте ───
+  // charOffset = сколько символов текста до текущей страницы.
+  // Не зависит от шрифта/размера — переживает любые настройки.
+  int _currentCharOffset = 0;
+  int _initialCharOffset = 0;
+  int _initialPage = 0;
+
+  // ─── Прогресс чтения ───
+  late ReaderRepository _repo;
+  ReadingProgress? _progress;
+  Timer? _saveTimer;
+
   final GlobalKey<ChapterWebViewState> _webViewKey = GlobalKey();
 
-  // Пары (textColor, backgroundColor) — как в ReaderThemes
   static const _themes = [
-    (fg: '#000000', bg: '#FFFFFF'), // white
-    (fg: '#5B4636', bg: '#F4ECD8'), // sepia
-    (fg: '#E0E0E0', bg: '#2C2C2C'), // dark gray
-    (fg: '#CCCCCC', bg: '#000000'), // black
+    (fg: '#000000', bg: '#FFFFFF'),
+    (fg: '#5B4636', bg: '#F4ECD8'),
+    (fg: '#E0E0E0', bg: '#2C2C2C'),
+    (fg: '#CCCCCC', bg: '#000000'),
   ];
 
   Color get _bgColor {
@@ -52,22 +74,62 @@ class _WebViewPocScreenState extends State<WebViewPocScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _load();
   }
 
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _saveTimer?.cancel();
+    _saveProgress();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      _saveProgress();
+    }
+  }
+
   Future<void> _load() async {
+    _repo = ref.read(readerRepositoryProvider);
+
     try {
+      // ─── Прогресс ───
+      final existing = await _repo.loadProgress(widget.filePath);
+      final progress = existing ?? ReadingProgress.initial(widget.filePath);
+      _progress = progress;
+      _themeIndex = progress.themeIndex;
+      _fontSize = progress.fontSize;
+      _initialPage = progress.currentPageIndex;
+      _initialCharOffset = progress.charOffset;
+      _currentCharOffset = progress.charOffset;
+      _currentPage = _initialPage;
+
+      print('📖 progress loaded: '
+          'page=$_initialPage, '
+          'charOffset=$_initialCharOffset, '
+          'theme=$_themeIndex, size=$_fontSize');
+
+      // ─── Контент ───
       final sw = Stopwatch()..start();
       final content = await BookTextExtractor().extract(widget.filePath);
-      print('⏱ parse: ${sw.elapsedMilliseconds} ms, blocks: ${content.blocks.length}');
+      print('⏱ parse: ${sw.elapsedMilliseconds} ms, '
+          'blocks: ${content.blocks.length}');
 
       if (content.blocks.isEmpty) {
         throw Exception('no blocks');
       }
 
-      final endBlock = content.blocks.length < 500 ? content.blocks.length : 500;
+      final endBlock = content.blocks.length < 500
+          ? content.blocks.length
+          : 500;
       final chapterBlocks = content.blocks.sublist(0, endBlock);
 
+      // ─── HTML с сохранёнными настройками ───
       final genSw = Stopwatch()..start();
       final html = HtmlGenerator.generate(
         chapterBlocks,
@@ -80,24 +142,71 @@ class _WebViewPocScreenState extends State<WebViewPocScreen> {
       print('⏱ html gen: ${genSw.elapsedMilliseconds} ms, '
           'blocks: ${chapterBlocks.length}, size: ${html.length} bytes');
 
-      if (mounted) setState(() => _html = html);
+      if (mounted) {
+        setState(() {
+          _html = html;
+          _isLoading = false;
+        });
+      }
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
+      if (mounted) {
+        setState(() {
+          _error = e.toString();
+          _isLoading = false;
+        });
+      }
+    }
+  }
+
+  void _scheduleSave() {
+    _saveTimer?.cancel();
+    _saveTimer = Timer(const Duration(milliseconds: 500), _saveProgress);
+  }
+
+  Future<void> _saveProgress() async {
+    if (_progress == null) return;
+    final updated = _progress!.copyWith(
+      currentPageIndex: _currentPage,
+      charOffset: _currentCharOffset,
+      themeIndex: _themeIndex,
+      fontSize: _fontSize,
+      lastReadAt: DateTime.now(),
+    );
+    _progress = updated;
+    try {
+      await _repo.saveProgress(updated);
+      print('💾 saved: page=$_currentPage, '
+          'charOffset=$_currentCharOffset, '
+          'theme=$_themeIndex, size=$_fontSize');
+    } catch (e) {
+      print('❌ save failed: $e');
     }
   }
 
   Future<void> _changeTheme(int index) async {
+    if (index == _themeIndex) return;
     setState(() => _themeIndex = index);
     await _webViewKey.currentState?.setTheme(
       _themes[index].fg,
       _themes[index].bg,
     );
+    _scheduleSave();
   }
 
   Future<void> _changeFontSize(double newSize) async {
     final clamped = newSize.clamp(12.0, 32.0);
+    if (clamped == _fontSize) return;
     setState(() => _fontSize = clamped);
     await _webViewKey.currentState?.setFontSize(clamped);
+
+    // После пересчёта вёрстки позиция в пикселях сдвинулась —
+    // спрашиваем актуальный charOffset у WebView.
+    final newOffset = await _webViewKey.currentState?.getCharOffset();
+    if (newOffset != null) {
+      _currentCharOffset = newOffset;
+      _initialCharOffset = newOffset;
+    }
+    _scheduleSave();
   }
 
   @override
@@ -117,27 +226,44 @@ class _WebViewPocScreenState extends State<WebViewPocScreen> {
                 SafeArea(
                   top: false,
                   bottom: false,
-                  child: _error != null
-                      ? Center(child: Text(_error!, style: TextStyle(color: _fgColor)))
+                  child: _isLoading
+                      ? Center(
+                    child: CircularProgressIndicator(color: _fgColor),
+                  )
+                      : _error != null
+                      ? Center(
+                    child: Text(
+                      _error!,
+                      style: TextStyle(color: _fgColor),
+                    ),
+                  )
                       : _html == null
-                      ? Center(child: CircularProgressIndicator(color: _fgColor))
+                      ? const SizedBox.shrink()
                       : ChapterWebView(
                     key: _webViewKey,
                     html: _html!,
-                    onPageChanged: (p, t) {
+                    initialPage: _initialPage,
+                    initialCharOffset: _initialCharOffset,
+                    onPageChanged: (p, t, charOffset) {
                       setState(() {
                         _currentPage = p;
                         _totalPages = t;
+                        _currentCharOffset = charOffset;
                       });
+                      _scheduleSave();
                     },
-                    onReachedStart: () => debugPrint('⟵ START'),
+                    onReachedStart: () =>
+                        debugPrint('⟵ START'),
                     onReachedEnd: () => debugPrint('END ⟶'),
                     onCenterTap: () {
-                      setState(() => _showControls = !_showControls);
+                      setState(
+                            () => _showControls = !_showControls,
+                      );
                     },
                   ),
                 ),
-                if (!_showControls && _totalPages > 0) _buildProgressIndicator(),
+                if (!_showControls && _totalPages > 0)
+                  _buildProgressIndicator(),
               ],
             ),
           ),
@@ -172,7 +298,9 @@ class _WebViewPocScreenState extends State<WebViewPocScreen> {
       left: 0,
       right: 0,
       child: GestureDetector(
-        onTap: () => setState(() => _showProgressAsPercent = !_showProgressAsPercent),
+        onTap: () => setState(
+              () => _showProgressAsPercent = !_showProgressAsPercent,
+        ),
         child: Center(
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
@@ -311,7 +439,9 @@ class _WebViewPocScreenState extends State<WebViewPocScreen> {
             const Divider(height: 1, color: Color(0xFF2A2A4A)),
             AnimatedSwitcher(
               duration: const Duration(milliseconds: 200),
-              child: _selectedTab == 0 ? _buildContentTab() : _buildSettingsTab(),
+              child: _selectedTab == 0
+                  ? _buildContentTab()
+                  : _buildSettingsTab(),
             ),
           ],
         ),
@@ -334,29 +464,15 @@ class _WebViewPocScreenState extends State<WebViewPocScreen> {
           Row(
             children: [
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      widget.bookTitle,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 18,
-                        fontWeight: FontWeight.w600,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: 2),
-                    const Text(
-                      '',
-                      style: TextStyle(
-                        color: Colors.grey,
-                        fontSize: 13,
-                        fontStyle: FontStyle.italic,
-                      ),
-                    ),
-                  ],
+                child: Text(
+                  widget.bookTitle,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 18,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
               const SizedBox(width: 12),
@@ -370,7 +486,8 @@ class _WebViewPocScreenState extends State<WebViewPocScreen> {
                   );
                 },
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  padding:
+                  const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                   decoration: BoxDecoration(
                     color: const Color(0xFF252547),
                     borderRadius: BorderRadius.circular(8),
@@ -396,7 +513,8 @@ class _WebViewPocScreenState extends State<WebViewPocScreen> {
             child: LinearProgressIndicator(
               value: totalPages > 0 ? currentPage / totalPages : 0,
               backgroundColor: const Color(0xFF2A2A4A),
-              valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFFFF4081)),
+              valueColor:
+              const AlwaysStoppedAnimation<Color>(Color(0xFFFF4081)),
               minHeight: 4,
             ),
           ),
@@ -468,7 +586,9 @@ class _WebViewPocScreenState extends State<WebViewPocScreen> {
                 margin: const EdgeInsets.symmetric(horizontal: 3),
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: index == 0 ? const Color(0xFF6C63FF) : Colors.grey,
+                  color: index == 0
+                      ? const Color(0xFF6C63FF)
+                      : Colors.grey,
                 ),
               );
             }),
@@ -576,7 +696,10 @@ class _WebViewPocScreenState extends State<WebViewPocScreen> {
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: const Color(0xFF1A1A2E),
-        title: const Text('Размер шрифта', style: TextStyle(color: Colors.white)),
+        title: const Text(
+          'Размер шрифта',
+          style: TextStyle(color: Colors.white),
+        ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -604,7 +727,10 @@ class _WebViewPocScreenState extends State<WebViewPocScreen> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text('Закрыть', style: TextStyle(color: Color(0xFF6C63FF))),
+            child: const Text(
+              'Закрыть',
+              style: TextStyle(color: Color(0xFF6C63FF)),
+            ),
           ),
         ],
       ),

@@ -158,18 +158,61 @@ img {
     return Math.max(1, Math.ceil(scroller.scrollWidth / W()));
   }
 
+  // Суммарная длина textContent всех блоков ДО первого блока,
+  // который виден на текущей странице.
+  // Позиция в символах, не зависит от шрифта и вёрстки.
+  function getCharOffset() {
+    const pageLeft = scroller.scrollLeft;
+    const blocks = scroller.querySelectorAll('p, h2, blockquote, .empty, img');
+    let acc = 0;
+    for (let i = 0; i < blocks.length; i++) {
+      const el = blocks[i];
+      // offsetLeft относительно scroller
+      const elLeft = el.offsetLeft;
+      if (elLeft >= pageLeft - 1) {
+        // этот блок начинается на текущей или следующей странице —
+        // возвращаем сумму длин всех блоков до него
+        return acc;
+      }
+      const text = el.textContent || '';
+      acc += text.length;
+    }
+    return acc;
+  }
+
+  function goToCharOffset(target) {
+    const blocks = scroller.querySelectorAll('p, h2, blockquote, .empty, img');
+    let acc = 0;
+    for (let i = 0; i < blocks.length; i++) {
+      const el = blocks[i];
+      const text = el.textContent || '';
+      if (acc + text.length > target) {
+        // прокручиваем к первой странице, на которой начинается этот блок
+        const targetPage = Math.floor(el.offsetLeft / W());
+        scroller.scrollTo({ left: targetPage * W(), behavior: 'auto' });
+        return;
+      }
+      acc += text.length;
+    }
+    // дошли до конца — значит target за пределами, прокрутим в начало
+    if (target <= 0) scroller.scrollTo({ left: 0, behavior: 'auto' });
+  }
+
   let lastReportedPage = -1;
   let lastReportedTotal = -1;
+  let lastReportedOffset = -1;
   let scrollTimeout = null;
 
   function report() {
     const p = currentPage();
     const t = totalPages();
-    if (p === lastReportedPage && t === lastReportedTotal) return;
+    const c = getCharOffset();
+    if (p === lastReportedPage && t === lastReportedTotal && c === lastReportedOffset) return;
     lastReportedPage = p;
     lastReportedTotal = t;
+    lastReportedOffset = c;
     try {
-      window.flutter_inappwebview?.callHandler('onPageChanged', p, t);
+      window.flutter_inappwebview?.callHandler('onPageChanged', p, t, c);
       if (p === 0) window.flutter_inappwebview?.callHandler('onReachedStart');
       else if (p === t - 1) window.flutter_inappwebview?.callHandler('onReachedEnd');
     } catch (e) {}
@@ -196,8 +239,9 @@ img {
   window.goToPage = function(p) {
     scroller.scrollTo({ left: p * W(), behavior: 'auto' });
   };
+  window.goToCharOffset = goToCharOffset;
   window.getPageInfo = function() {
-    return { page: currentPage(), total: totalPages() };
+    return { page: currentPage(), total: totalPages(), offset: getCharOffset() };
   };
   window.setFontSize = function(px) {
     document.documentElement.style.setProperty('--font-size', px + 'px');

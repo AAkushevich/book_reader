@@ -4,7 +4,8 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 class ChapterWebView extends StatefulWidget {
   final String html;
   final int initialPage;
-  final void Function(int page, int total)? onPageChanged;
+  final int initialCharOffset;
+  final void Function(int page, int total, int charOffset)? onPageChanged;
   final void Function()? onReachedStart;
   final void Function()? onReachedEnd;
   final VoidCallback? onCenterTap;
@@ -14,6 +15,7 @@ class ChapterWebView extends StatefulWidget {
     super.key,
     required this.html,
     this.initialPage = 0,
+    this.initialCharOffset = 0,
     this.onPageChanged,
     this.onReachedStart,
     this.onReachedEnd,
@@ -48,6 +50,25 @@ class ChapterWebViewState extends State<ChapterWebView> {
     await _controller?.evaluateJavascript(source: 'goToPage($page)');
   }
 
+  Future<void> goToCharOffset(int offset) async {
+    if (!_ready) return;
+    await _controller?.evaluateJavascript(
+      source: 'goToCharOffset($offset)',
+    );
+  }
+
+  Future<int?> getCharOffset() async {
+    if (!_ready) return null;
+    final r = await _controller?.evaluateJavascript(
+      source: '(function(){'
+          'var s=document.getElementById("scroller");'
+          'if(!s)return 0;'
+          'return getCharOffset();'
+          '})()',
+    );
+    return (r is num) ? r.toInt() : null;
+  }
+
   Future<void> setFontSize(double px) async {
     if (!_ready) return;
     await _controller?.evaluateJavascript(source: 'setFontSize($px)');
@@ -67,7 +88,6 @@ class ChapterWebViewState extends State<ChapterWebView> {
   Widget build(BuildContext context) {
     return Stack(
       children: [
-        // ─── Слой 1: WebView ───
         InAppWebView(
           initialData: InAppWebViewInitialData(
             data: widget.html,
@@ -91,8 +111,12 @@ class ChapterWebViewState extends State<ChapterWebView> {
             controller.addJavaScriptHandler(
               handlerName: 'onPageChanged',
               callback: (args) {
-                if (args.length < 2) return;
-                widget.onPageChanged?.call(args[0] as int, args[1] as int);
+                if (args.length < 3) return;
+                widget.onPageChanged?.call(
+                  args[0] as int,
+                  args[1] as int,
+                  args[2] as int,
+                );
               },
             );
             controller.addJavaScriptHandler(
@@ -105,11 +129,16 @@ class ChapterWebViewState extends State<ChapterWebView> {
             );
           },
           onLoadStop: (controller, url) async {
-            if (widget.initialPage > 0) {
+            if (widget.initialCharOffset > 0) {
+              await controller.evaluateJavascript(
+                source: 'goToCharOffset(${widget.initialCharOffset})',
+              );
+            } else if (widget.initialPage > 0) {
               await controller.evaluateJavascript(
                 source: 'goToPage(${widget.initialPage})',
               );
             }
+
             try {
               final info = await controller.evaluateJavascript(source: '''
                 (function() {
@@ -133,7 +162,6 @@ class ChapterWebViewState extends State<ChapterWebView> {
           },
         ),
 
-        // ─── Слой 2: горизонтальный свайп ───
         Positioned.fill(
           child: GestureDetector(
             behavior: HitTestBehavior.translucent,
@@ -148,7 +176,6 @@ class ChapterWebViewState extends State<ChapterWebView> {
           ),
         ),
 
-        // ─── Слой 3: зоны тапов (2 / 6 / 2) ───
         Positioned.fill(
           child: Row(
             children: [

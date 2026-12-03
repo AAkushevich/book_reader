@@ -3,18 +3,20 @@ import 'package:equatable/equatable.dart';
 class ReadingProgress extends Equatable {
   final String bookId;
   final int currentPageIndex;
+  final int charOffset;      // ← НОВОЕ
   final double fontSize;
   final String fontFamily;
   final bool isDarkMode;
   final double lineHeight;
   final double paragraphSpacing;
   final int themeIndex;
-  final int fontIndex; // ✅ 0=PTSerif, 1=SourceSerif4, 2=Comfortaa
+  final int fontIndex;
   final DateTime? lastReadAt;
 
   const ReadingProgress({
     required this.bookId,
     this.currentPageIndex = 0,
+    this.charOffset = 0,     // ← НОВОЕ
     this.fontSize = 16.0,
     this.fontFamily = 'PTSerif',
     this.isDarkMode = false,
@@ -35,6 +37,7 @@ class ReadingProgress extends Equatable {
   ReadingProgress copyWith({
     String? bookId,
     int? currentPageIndex,
+    int? charOffset,         // ← НОВОЕ
     double? fontSize,
     String? fontFamily,
     bool? isDarkMode,
@@ -47,6 +50,7 @@ class ReadingProgress extends Equatable {
     return ReadingProgress(
       bookId: bookId ?? this.bookId,
       currentPageIndex: currentPageIndex ?? this.currentPageIndex,
+      charOffset: charOffset ?? this.charOffset,
       fontSize: fontSize ?? this.fontSize,
       fontFamily: fontFamily ?? this.fontFamily,
       isDarkMode: isDarkMode ?? this.isDarkMode,
@@ -101,15 +105,16 @@ class ReadingProgress extends Equatable {
 
   @override
   List<Object?> get props => [
-        bookId,
-        currentPageIndex,
-        fontSize,
-        fontFamily,
-        isDarkMode,
-        lineHeight,
-        paragraphSpacing,
-        themeIndex,
-        fontIndex,
-        lastReadAt,
-      ];
+    bookId,
+    currentPageIndex,
+    charOffset,
+    fontSize,
+    fontFamily,
+    isDarkMode,
+    lineHeight,
+    paragraphSpacing,
+    themeIndex,
+    fontIndex,
+    lastReadAt,
+  ];
 }
